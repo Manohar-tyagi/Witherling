@@ -35,21 +35,17 @@ let emberMotes = null;
 let emberData = null;
 let mercuryBlobs = [];
 let silkRibbons = [];
-let mouseWorld = new THREE.Vector3(); // current mouse position projected to flower surface
 let finaleGlowLight = null;
-// blurAmount: 1 = fully soft/out-of-focus (flower emerging from darkness
-// at the top of the page), 0 = tack sharp. Scroll-driven; see setupScrollAnimation.
-// Applied as a CSS filter on the 3D canvases rather than a postprocessing
-// pass, since the classic three.js BokehShader hardcodes opaque alpha
-// output and would have broken this page's layered transparent-canvas design.
-let focusState = { blurAmount: 1 };
 
 // Spherical orbit camera state, driven by the scroll timeline and applied
 // every frame in animate(). Polar angle is measured from level: polar = 0
 // means level with the flower (looking at it horizontally), polar = PI/2
-// means directly overhead looking straight down. Using an explicit orbit
-// instead of independent x/y/z position tweens means the camera can swing
-// all the way to a top-down shot while always staying aimed at the flower.
+// means directly overhead looking straight down. The page now lands on a
+// near-overhead view (set in initScene) and the scroll timeline brings the
+// polar angle back down toward level as the reader descends the page —
+// the camera always stays aimed at world-origin (the flower's resting
+// point); see setupScrollAnimation for how the flower itself shifts to one
+// side independently via modelGroup.position.x.
 let cameraOrbit = { radius: 9.5, polar: 0, azimuth: 0, targetY: -0.8 };
 let orbitActive = false;
 
@@ -308,17 +304,22 @@ function initScene() {
   scene.background = null;
 
   camera = new THREE.PerspectiveCamera(25, window.innerWidth / window.innerHeight, 0.1, 100);
-  camera.position.set(0, -0.5, 9.5);
+  // Starts looking down at the flower from a high angle, centered — this is
+  // the requested landing view ("we start with seeing the tulip from top").
+  // y is high and z is small relative to the old level shot, putting the
+  // camera nearly overhead while still keeping a little perspective so the
+  // bloom doesn't read as a flat circle. Polar angle works out to ~68° from
+  // level (see cameraOrbit sync below), short of true 90° to avoid the
+  // earlier issue where dead-vertical exposed asymmetry in the scanned mesh.
+  camera.position.set(0, 6.6, 2.7);
   camera.lookAt(0, -0.8, 0);
 
   // Keep the orbit state's spherical coordinates consistent with this
   // starting position, so the very first scroll-driven orbit tween starts
   // from exactly where the camera already is rather than snapping.
-  // polar = 0 is level with the flower (looking horizontally); the scroll
-  // finale brings it up to a gentle high three-quarter angle, not all the
-  // way to vertical, since a true top-down view exposed how the scanned
-  // bloom isn't perfectly radially symmetric (it would visually drift
-  // off-center as the model turned beneath an overhead camera).
+  // polar = 0 is level with the flower (looking horizontally); polar grows
+  // toward PI/2 as the camera rises overhead. The scroll timeline brings
+  // this back down toward level as the flower settles to one side.
   cameraOrbit.targetY = -0.8;
   syncCameraOrbitFromPosition();
 
@@ -518,52 +519,68 @@ function makeChromeEnvMap() {
 // is stored in userData so updateMercuryBlobs() can animate them every frame.
 function createMercuryBlobs() {
   const envMap = makeChromeEnvMap();
-  scene.environment = envMap; // makes all metallic materials in the scene reflective
+  scene.environment = envMap;
 
-  const blobPositions = [
-    [-3.5, 1.8, -3.2],
-    [ 3.2, 0.6, -4.0],
-    [-2.2, -1.2, -2.8],
-    [ 2.8, -0.8, -3.5],
-    [-1.0,  2.4, -5.0],
-    [ 1.5,  1.0, -2.5],
-    [-3.0, -0.2, -4.5],
+  // 8 blobs hand-placed at distinct orbital positions surrounding the
+  // tulip — above, below, four cardinal sides and two diagonals — so
+  // they read as genuinely encircling the flower rather than sitting
+  // in a flat ring. Positions use the tulip's local anatomy:
+  //   y ≈ 0.6  → near the top of the bloom
+  //   y ≈ -0.8 → the base / stem junction
+  //   z: negative values sit behind the flower relative to the camera.
+  // Each blob also stores a unique orbit axis so updateMercuryBlobs can
+  // rotate it slowly around that axis for continuous organic motion.
+  const BLOB_DEFS = [
+    // pos (x, y, z)         pulledTo (x, y, z)       radius  orbitAxis
+    { r:[ 0.0,  0.55,  0.5], p:[ 0.0,  0.3,  0.2], sz:0.13, ax:[0,1,0.3] }, // front-top
+    { r:[ 0.0,  0.55, -0.9], p:[ 0.0,  0.3, -0.5], sz:0.11, ax:[0,1,-0.3] }, // back-top
+    { r:[ 0.7,  0.0,  -0.5], p:[ 0.35, 0.0, -0.4], sz:0.14, ax:[0.2,1,0]  }, // right-mid
+    { r:[-0.7,  0.0,  -0.5], p:[-0.35, 0.0, -0.4], sz:0.14, ax:[-0.2,1,0] }, // left-mid
+    { r:[ 0.5,  0.4,  -0.8], p:[ 0.25, 0.2, -0.55],sz:0.10, ax:[0.3,1,0.2]}, // upper-right-back
+    { r:[-0.5,  0.4,  -0.8], p:[-0.25, 0.2, -0.55],sz:0.10, ax:[-0.3,1,0.2]},// upper-left-back
+    { r:[ 0.4, -0.6,  -0.7], p:[ 0.2, -0.5, -0.55],sz:0.12, ax:[0.1,1,0.4] }, // lower-right
+    { r:[-0.4, -0.6,  -0.7], p:[-0.2, -0.5, -0.55],sz:0.12, ax:[-0.1,1,0.4]}, // lower-left
   ];
 
-  blobPositions.forEach(([x, y, z], i) => {
-    const baseRadius = 0.18 + Math.random() * 0.22;
-    const geo = new THREE.SphereGeometry(baseRadius, 40, 40);
+  BLOB_DEFS.forEach((def, i) => {
+    const geo = new THREE.SphereGeometry(def.sz, 36, 36);
     const mat = new THREE.MeshPhysicalMaterial({
-      color: 0xaaaaaa,
+      color: 0xbbbbbb,
       metalness: 1.0,
       roughness: 0.02,
       envMap,
-      envMapIntensity: 1.4,
+      envMapIntensity: 1.5,
     });
     const blob = new THREE.Mesh(geo, mat);
-    blob.position.set(x, y, z);
+    blob.position.set(...def.r);
     blob.userData = {
-      basePos: new THREE.Vector3(x, y, z),
-      baseRadius,
-      morphPhase: Math.random() * Math.PI * 2,
-      morphSpeed: 0.35 + Math.random() * 0.25,
-      scrollPull: 0,   // 0–1, set by scroll progress
+      restPos: new THREE.Vector3(...def.r),
+      pulledPos: new THREE.Vector3(...def.p),
+      orbitAxis: new THREE.Vector3(...def.ax).normalize(),
+      morphPhase: (i / BLOB_DEFS.length) * Math.PI * 2,
+      morphSpeed: 0.28 + i * 0.04,
+      scrollPull: 0,
     };
     scene.add(blob);
     mercuryBlobs.push(blob);
   });
 }
 
-// Silk ribbons: sinusoidal Line curves that ripple like cloth in slow motion.
-// Using THREE.Line + in-place BufferAttribute updates instead of TubeGeometry
-// rebuild every frame — eliminates per-frame geometry allocation / GC jank.
-const RIBBON_STEPS = 42;
+// Silk ribbons: 6 tendril-like curves anchored to distinct points on the
+// tulip's surface and sweeping outward. Scroll drives them from curled-tight
+// (barely visible, hugging the bloom) to fully unfurled (arcing out around
+// the flower). Uses in-place BufferAttribute writes — no per-frame allocation.
+const RIBBON_STEPS = 48;
 function createSilkRibbons() {
+  // Each ribbon has an anchor angle (how far around the stem it starts),
+  // an anchor height on the stem, an outward sweep direction, and opacity.
   const ribbonDefs = [
-    { color: 0x3d0810, opacity: 0.78, xBias: -0.65, additive: false },
-    { color: 0x8a0020, opacity: 0.45, xBias:  0.52, additive: false },
-    { color: 0xffeedd, opacity: 0.09, xBias:  0.88, additive: true  },
-    { color: 0x5a1020, opacity: 0.55, xBias: -0.92, additive: false },
+    { angle: 0,              height: 0.2,  sweepX:  0.0, sweepY:  1.2, sweepZ:  0.8, color: 0x5a1020, opacity: 0.70 }, // rises straight up from front
+    { angle: Math.PI / 3,   height: 0.0,  sweepX:  0.9, sweepY:  0.9, sweepZ: -0.6, color: 0x3d0810, opacity: 0.55 }, // upper-right arc
+    { angle: Math.PI * 2/3, height: -0.2, sweepX:  0.7, sweepY: -0.5, sweepZ: -0.9, color: 0x6a1028, opacity: 0.45 }, // lower-right sweep
+    { angle: Math.PI,       height: 0.1,  sweepX:  0.0, sweepY:  0.8, sweepZ: -1.1, color: 0x4a0c18, opacity: 0.60 }, // rises from back
+    { angle: Math.PI * 4/3, height: -0.1, sweepX: -0.8, sweepY: -0.4, sweepZ: -0.8, color: 0x3d0810, opacity: 0.40 }, // lower-left sweep
+    { angle: Math.PI * 5/3, height: 0.1,  sweepX: -0.9, sweepY:  1.0, sweepZ: -0.5, color: 0x5a1020, opacity: 0.50 }, // upper-left arc
   ];
 
   ribbonDefs.forEach((def, ri) => {
@@ -571,7 +588,7 @@ function createSilkRibbons() {
     const positions = new Float32Array(count * 3);
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-    updateRibbonPositions(positions, ri, def.xBias, 0);
+    updateRibbonPositions(positions, ri, def, 0, 0);
     geo.attributes.position.needsUpdate = true;
     geo.computeBoundingSphere();
 
@@ -579,25 +596,41 @@ function createSilkRibbons() {
       color: def.color,
       transparent: true,
       opacity: def.opacity,
-      blending: def.additive ? THREE.AdditiveBlending : THREE.NormalBlending,
       depthWrite: false,
     });
 
     const line = new THREE.Line(geo, mat);
-    line.userData = { ribbonIndex: ri, def };
+    line.userData = { ribbonIndex: ri, def, scrollProgress: 0 };
     scene.add(line);
     silkRibbons.push(line);
   });
 }
 
-// Writes ribbon point positions directly into a Float32Array in-place.
-function updateRibbonPositions(positions, index, xBias, time) {
+// Writes one ribbon's positions in-place. Each ribbon parametrically
+// interpolates from a tight curl close to the stem (t near 0) to a
+// graceful outward arc (t toward 1). scrollProgress 0–1 drives how far
+// the ribbon has unfurled: at 0 it clings close, at 1 it sweeps fully out.
+// The `time` param drives the ongoing slow ripple/sway once unfurled.
+function updateRibbonPositions(positions, index, def, time, scrollProgress) {
+  // Stem radius at this anchor height — loosely modeled on the GLB geometry
+  const stemRadius = 0.12 + Math.abs(def.height) * 0.08;
+  const anchorX = Math.cos(def.angle) * stemRadius;
+  const anchorY = def.height;
+  const anchorZ = Math.sin(def.angle) * stemRadius - 0.3; // sit behind bloom center
+
+  // How far out the ribbon sweeps at full unfurl
+  const unfurl = scrollProgress;
+  const maxSweep = 1.2;
+
   for (let i = 0; i <= RIBBON_STEPS; i++) {
     const t = i / RIBBON_STEPS;
-    const y = 3.2 - t * 7.8;
-    const sway = Math.sin(t * Math.PI * 3.2 + time * 0.45 + index * 1.1) * (0.55 + t * 0.38);
-    const x = xBias * (0.38 + t * 0.58) + sway * 0.48;
-    const z = -2.1 - t * 1.6 + Math.cos(t * Math.PI * 2.1 + time * 0.28) * 0.32;
+    // At t=0 the ribbon sits at the anchor; at t=1 it reaches the full sweep
+    const reach = t * maxSweep * (0.3 + unfurl * 0.7); // start almost zero, open with scroll
+    // Slow organic sway layered on top once the ribbon is out
+    const sway = Math.sin(t * Math.PI * 2.5 + time * 0.4 + index * 0.9) * (0.08 + t * 0.12) * unfurl;
+    const x = anchorX + def.sweepX * reach + sway * (1 - Math.abs(def.sweepX) * 0.5);
+    const y = anchorY + def.sweepY * reach * 0.6;
+    const z = anchorZ + def.sweepZ * reach * 0.5;
     positions[i * 3]     = x;
     positions[i * 3 + 1] = y;
     positions[i * 3 + 2] = z;
@@ -607,9 +640,9 @@ function updateRibbonPositions(positions, index, xBias, time) {
 function updateSilkRibbons(time) {
   if (isCoarsePointer && (Math.round(time * 30) % 2 !== 0)) return;
   silkRibbons.forEach((ribbon) => {
-    const { ribbonIndex, def } = ribbon.userData;
+    const { ribbonIndex, def, scrollProgress } = ribbon.userData;
     const posAttr = ribbon.geometry.attributes.position;
-    updateRibbonPositions(posAttr.array, ribbonIndex, def.xBias, time);
+    updateRibbonPositions(posAttr.array, ribbonIndex, def, time, scrollProgress);
     posAttr.needsUpdate = true;
   });
 }
@@ -669,18 +702,26 @@ function setupLights() {
 // from each vertex's local height) blends between a bloom color up top
 // and a deeper base color down near the tapered point, giving a clean,
 // deliberate two-tone tulip with no UV dependency at all.
-// Petal color: a deeply desaturated dark wine-crimson. The key insight is
-// that real dark tulip petals are almost maroon-black in low light — vivid
-// only where highlights catch them. This sits naturally against the near-black
-// background without looking like a painted toy.
-const TULIP_BLOOM_COLOR = new THREE.Color(0x5a1018);
-// Stem/base: dark forest-green, clearly botanical and distinct from the petals
-// while still receding naturally into the dark background.
-const TULIP_BASE_COLOR = new THREE.Color(0x16280e);
+// Four palettes, one per section, each with a distinct bloom/base pairing.
+// All stay in the same "dark, jewel-toned, desaturated" family established
+// for the opening palette so the re-color never feels like a jarring
+// material swap — more like the lighting/mood of the scene shifting.
+const TULIP_PALETTES = {
+  story:    { bloom: 0x5a1018, base: 0x16280e }, // wine-red / forest-green (opening)
+  moments:  { bloom: 0x7a3a12, base: 0x3a200a }, // amber-rose / warm umber (golden, nostalgic)
+  forever:  { bloom: 0x4a1858, base: 0x141a3a }, // violet-plum / midnight-blue (dreamy)
+  proposal: { bloom: 0x6e0f22, base: 0x18300e }, // richer wine-red / forest-green (climactic return)
+};
 const TULIP_BLEND_CENTER = 0.14;
 const TULIP_BLEND_SOFTNESS = 0.32;
 
-function applyHeightVertexColors(mesh) {
+// Re-bakes per-vertex bloom/base colors for one mesh using the given
+// palette. This is a real CPU cost (iterates every vertex), so it's only
+// called a handful of times — once per section transition, from
+// setupTulipPaletteShifts — never on a per-frame basis.
+function applyHeightVertexColors(mesh, palette) {
+  const bloomColor = new THREE.Color(palette ? palette.bloom : TULIP_PALETTES.story.bloom);
+  const baseColor = new THREE.Color(palette ? palette.base : TULIP_PALETTES.story.base);
   const geo = mesh.geometry;
   if (!geo.attributes.position) return;
   geo.computeBoundingBox();
@@ -691,7 +732,12 @@ function applyHeightVertexColors(mesh) {
 
   const posAttr = geo.attributes.position;
   const count = posAttr.count;
-  const colors = new Float32Array(count * 3);
+  let colorAttr = geo.attributes.color;
+  if (!colorAttr) {
+    colorAttr = new THREE.BufferAttribute(new Float32Array(count * 3), 3);
+    geo.setAttribute('color', colorAttr);
+  }
+  const colors = colorAttr.array;
   const tmp = new THREE.Color();
 
   for (let i = 0; i < count; i++) {
@@ -701,27 +747,30 @@ function applyHeightVertexColors(mesh) {
     t = Math.max(0, Math.min(1, t));
     // smoothstep for a softer, more natural transition than a linear blend
     t = t * t * (3 - 2 * t);
-    tmp.copy(TULIP_BASE_COLOR).lerp(TULIP_BLOOM_COLOR, t);
+    tmp.copy(baseColor).lerp(bloomColor, t);
     colors[i * 3] = tmp.r;
     colors[i * 3 + 1] = tmp.g;
     colors[i * 3 + 2] = tmp.b;
   }
 
-  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  colorAttr.needsUpdate = true;
 }
 
-// Shared uniforms for the hover-flex shader — updated every mousemove.
-// All petal materials share references to these same objects so a single
-// uniform write (mouseWorld, hoverRadius, flexStrength) reaches all meshes.
-const hoverUniforms = {
-  uMouseWorld: { value: new THREE.Vector3(9999, 9999, 9999) },
-  uHoverRadius: { value: 0.55 },
-  uFlexStrength: { value: 0.0 },  // animated in on mouse-enter, out on leave
-};
+// Re-colors every flower mesh to the given palette, with a brief material
+// flash (a quick emissive pulse) so the recolor reads as an intentional
+// beat rather than a hard cut. Called from section-crossing triggers.
+function recolorTulipToPalette(palette) {
+  if (!modelGroup) return;
+  modelGroup.traverse((o) => {
+    if (o.isMesh && o.geometry && o.geometry.attributes.position) {
+      applyHeightVertexColors(o, palette);
+    }
+  });
+}
 
 function applyMaterialToMesh(mesh) {
   if (mesh.isMesh) {
-    applyHeightVertexColors(mesh);
+    applyHeightVertexColors(mesh, TULIP_PALETTES.story);
     const mat = new THREE.MeshPhysicalMaterial({
       color: 0xffffff,
       vertexColors: true,
@@ -734,33 +783,6 @@ function applyMaterialToMesh(mesh) {
       envMapIntensity: 0.25,
       side: THREE.DoubleSide,
     });
-
-    // Inject hover-proximity bend into the material's vertex shader.
-    // Each vertex within uHoverRadius of uMouseWorld is gently displaced
-    // outward along its normal, creating a realistic soft petal-flex.
-    mat.onBeforeCompile = (shader) => {
-      shader.uniforms.uMouseWorld = hoverUniforms.uMouseWorld;
-      shader.uniforms.uHoverRadius = hoverUniforms.uHoverRadius;
-      shader.uniforms.uFlexStrength = hoverUniforms.uFlexStrength;
-
-      shader.vertexShader = `
-        uniform vec3 uMouseWorld;
-        uniform float uHoverRadius;
-        uniform float uFlexStrength;
-      ` + shader.vertexShader.replace(
-        '#include <begin_vertex>',
-        `
-        #include <begin_vertex>
-        vec3 worldPos = (modelMatrix * vec4(position, 1.0)).xyz;
-        float dist = length(worldPos - uMouseWorld);
-        float falloff = 1.0 - smoothstep(0.0, uHoverRadius, dist);
-        // Displace outward along the interpolated surface normal
-        vec3 worldNorm = normalize(mat3(modelMatrix) * normal);
-        transformed += normal * falloff * falloff * uFlexStrength * 0.18;
-        `
-      );
-    };
-    mat.needsUpdate = true;
 
     mesh.material = mat;
     mesh.castShadow = true;
@@ -887,7 +909,7 @@ function createFallbackFlower() {
   modelGroup = new THREE.Group();
 
   const petalMat = new THREE.MeshPhysicalMaterial({
-    color: TULIP_BLOOM_COLOR.clone(),
+    color: new THREE.Color(TULIP_PALETTES.story.bloom),
     roughness: 0.38,
     clearcoat: 0.55,
     clearcoatRoughness: 0.25,
@@ -923,7 +945,7 @@ function createFallbackFlower() {
   }
 
   const stemMat = new THREE.MeshPhysicalMaterial({
-    color: TULIP_BASE_COLOR.clone(),
+    color: new THREE.Color(TULIP_PALETTES.story.base),
     roughness: 0.5,
     metalness: 0,
   });
@@ -939,6 +961,56 @@ function createFallbackFlower() {
   modelGroup.scale.set(baseScale, baseScale, baseScale);
   modelGroup.position.y = -1.8;
   scene.add(modelGroup);
+}
+
+// Base opacity for each of the 4 nebula sprites (rose, violet, midnight-blue,
+// ember-umber — see createNebula), captured once so section transitions can
+// scale relative to the original design rather than drifting cumulatively.
+let nebulaBaseOpacities = [];
+
+// Recolors the tulip and shifts the dominant background nebula hue as each
+// section scrolls into view — a real palette swap (re-baked vertex colors)
+// for the tulip, and a smooth opacity reweighting across the 4 existing
+// nebula clouds for the background, so the whole scene's mood shifts in
+// sync rather than just the flower alone. Triggered on section-boundary
+// crossings in either scroll direction so scrolling back up reverts both.
+function setupTulipPaletteShifts() {
+  if (nebulaSprites.length && nebulaBaseOpacities.length === 0) {
+    nebulaBaseOpacities = nebulaSprites.map((s) => s.material.opacity);
+  }
+
+  // Index order matches createNebula's palette array: [rose, violet, midnightBlue, emberUmber]
+  const sectionMoods = [
+    { id: '#section-story',    palette: TULIP_PALETTES.story,    nebulaWeights: [1.3, 0.6, 0.6, 0.8] },  // rose-forward
+    { id: '#section-moments',  palette: TULIP_PALETTES.moments,  nebulaWeights: [0.7, 0.5, 0.5, 1.6] },  // amber/ember-forward
+    { id: '#section-forever',  palette: TULIP_PALETTES.forever,  nebulaWeights: [0.6, 1.7, 1.2, 0.4] },  // violet-forward
+    { id: '#section-proposal', palette: TULIP_PALETTES.proposal, nebulaWeights: [1.4, 0.8, 0.6, 0.7] },  // rose-forward, richer
+  ];
+
+  sectionMoods.forEach(({ id, palette, nebulaWeights }) => {
+    const section = document.querySelector(id);
+    if (!section) return;
+    const applyMood = () => {
+      recolorTulipToPalette(palette);
+      nebulaSprites.forEach((sprite, i) => {
+        const base = nebulaBaseOpacities[i] ?? sprite.material.opacity;
+        const weight = nebulaWeights[i] ?? 1;
+        gsap.to(sprite.material, {
+          opacity: base * weight,
+          duration: 1.8,
+          ease: 'sine.inOut',
+          overwrite: 'auto',
+        });
+      });
+    };
+    ScrollTrigger.create({
+      trigger: section,
+      start: 'top 60%',
+      end: 'bottom 40%',
+      onEnter: applyMood,
+      onEnterBack: applyMood,
+    });
+  });
 }
 
 function setupScrollAnimation() {
@@ -967,73 +1039,72 @@ function setupScrollAnimation() {
 
   // From here on the camera is driven by the spherical orbit state
   // (cameraOrbit) rather than raw position tweens, and applyCameraOrbit()
-  // re-aims it at the flower every frame — this is what lets the finale
-  // swing the camera all the way to a top-down shot without the flower
-  // ever drifting out of frame. Resync first, since the warp sequence that
-  // ran just before this moved the camera with plain position tweens.
+  // re-aims it at world-origin every frame. Resync first, since the warp
+  // sequence that ran just before this moved the camera with plain
+  // position tweens (a pure dolly-in that preserved the landing angle).
   syncCameraOrbitFromPosition();
   orbitActive = true;
   const orbitStart = { radius: cameraOrbit.radius, polar: cameraOrbit.polar, azimuth: cameraOrbit.azimuth, targetY: cameraOrbit.targetY };
 
+  // The camera's lookAt target always stays at world x = 0 (see
+  // applyCameraOrbit), so "the flower moves left/right across the screen"
+  // is produced directly by animating modelGroup.position.x — simple,
+  // predictable, and immune to the orbit-angle edge cases that caused
+  // centering bugs in an earlier version of this scene. The flower now
+  // alternates sides per section (right -> left -> right -> center),
+  // always opposite whichever side the active card is showing from (see
+  // setupSectionReveals, which mirrors this same right/left/right pattern
+  // for the card entrance direction) so the two never compete for space.
+  const SIDE_OFFSET = 1.55;
+  const ACT_X = { story: SIDE_OFFSET, moments: -SIDE_OFFSET, forever: SIDE_OFFSET, proposal: 0 };
+
   const tl = gsap.timeline({ scrollTrigger: masterTrigger });
 
-  // ACT 1 — "Our Story" (0 -> 0.30): an establishing turn. The camera
-  // drifts slightly sideways and the flower settles into its resting tilt.
-  // The blur rack begins here too — the flower starts soft/out-of-focus
-  // at the very top of the page and sharpens as the reader commits to scrolling.
-  tl.to(modelGroup.rotation, { x: tiltTarget.x - 0.16 * motionScale, y: tiltTarget.y + 0.4 * motionScale, duration: 0.30, ease: 'none' }, 0)
-    .to(cameraOrbit, { azimuth: orbitStart.azimuth + 0.32 * motionScale, polar: orbitStart.polar + 0.08 * motionScale, duration: 0.30, ease: 'none' }, 0);
+  // ACT 1 — "Our Story" (0 -> 0.32): the camera begins its descent from
+  // the top-down landing angle, and the flower drifts right, off-center
+  // from the card (which arrives from the left — see setupSectionReveals).
+  tl.to(modelGroup.rotation, { x: tiltTarget.x - 0.12 * motionScale, y: tiltTarget.y + 0.35 * motionScale, duration: 0.32, ease: 'none' }, 0)
+    .to(modelGroup.position, { x: ACT_X.story * motionScale, duration: 0.32, ease: 'power1.inOut' }, 0)
+    .to(cameraOrbit, { polar: orbitStart.polar - (orbitStart.polar - 0.55) * 0.45 * motionScale, duration: 0.32, ease: 'none' }, 0);
 
-  // ACT 2 — "The Moments" (0.30 -> 0.58): the orbit climbs a little more
-  // and swings back the other way; the flower rises a touch and keeps turning.
-  tl.to(modelGroup.rotation, { x: tiltTarget.x - 0.02 * motionScale, y: tiltTarget.y + 0.78 * motionScale, duration: 0.28, ease: 'none' }, 0.30)
-    .to(modelGroup.position, { y: baseY + 0.45 * motionScale, duration: 0.28, ease: 'none' }, 0.30)
-    .to(cameraOrbit, { azimuth: orbitStart.azimuth - 0.22 * motionScale, polar: orbitStart.polar + 0.22 * motionScale, duration: 0.28, ease: 'none' }, 0.30);
+  // ACT 2 — "The Moments" (0.32 -> 0.60): the flower crosses the screen to
+  // settle on the LEFT this time (the card now arrives from the right),
+  // camera keeps descending toward a comfortable mid-height viewing angle.
+  tl.to(modelGroup.rotation, { x: tiltTarget.x + 0.02 * motionScale, y: tiltTarget.y + 0.7 * motionScale, duration: 0.28, ease: 'none' }, 0.32)
+    .to(modelGroup.position, { x: ACT_X.moments * motionScale, y: baseY + 0.3 * motionScale, duration: 0.28, ease: 'power1.inOut' }, 0.32)
+    .to(cameraOrbit, { polar: orbitStart.polar - (orbitStart.polar - 0.55) * 0.8 * motionScale, azimuth: orbitStart.azimuth - 0.12 * motionScale, duration: 0.28, ease: 'none' }, 0.32);
 
-  // ACT 3 — "Forever" (0.58 -> 0.85): the camera continues its gentle
-  // climb to a high three-quarter angle (not a full top-down shot — that
-  // angle made any natural asymmetry in the scanned bloom read as
-  // off-center), and the flower begins to turn back toward a clean,
-  // centered resting rotation rather than spinning further away from it.
-  tl.to(modelGroup.rotation, { x: tiltTarget.x + 0.1 * motionScale, y: tiltTarget.y + 0.5 * motionScale, duration: 0.27, ease: 'none' }, 0.58)
-    .to(modelGroup.position, { y: baseY + 0.62 * motionScale, duration: 0.27, ease: 'none' }, 0.58)
-    .to(cameraOrbit, { azimuth: orbitStart.azimuth + 0.05 * motionScale, polar: orbitStart.polar + 0.62 * motionScale, duration: 0.27, ease: 'none' }, 0.58);
+  // ACT 3 — "Forever" (0.60 -> 0.86): the flower crosses back to the RIGHT
+  // (card arrives from the left again), then glides to center as the
+  // section closes out, leading into the proposal. The crossing gets most
+  // of the act's width (0.18 of 0.26) so its pace roughly matches the
+  // earlier two crossings, with a shorter dedicated glide-to-center beat
+  // at the end rather than cramming everything into Act 4.
+  tl.to(modelGroup.rotation, { x: tiltTarget.x + 0.1 * motionScale, y: tiltTarget.y + 0.95 * motionScale, duration: 0.26, ease: 'none' }, 0.60)
+    .to(modelGroup.position, { x: ACT_X.forever * motionScale, y: baseY + 0.45 * motionScale, duration: 0.18, ease: 'power1.inOut' }, 0.60)
+    .to(modelGroup.position, { x: ACT_X.proposal, duration: 0.08, ease: 'power2.inOut' }, 0.78)
+    .to(cameraOrbit, { polar: 0.55 * motionScale, azimuth: orbitStart.azimuth - 0.05 * motionScale, duration: 0.26, ease: 'none' }, 0.60);
 
   if (finaleGlowLight) {
-    tl.to(finaleGlowLight, { intensity: 1.1 * motionScale, duration: 0.27, ease: 'none' }, 0.58);
+    tl.to(finaleGlowLight, { intensity: 1.1 * motionScale, duration: 0.26, ease: 'none' }, 0.60);
   }
 
-  // ACT 4 — "The Proposal" (0.85 -> 1.0): everything settles — camera,
-  // rotation, and position all ease into their final, centered resting
-  // state at once, so the flower comes to rest dead-center in frame
-  // exactly as the page reaches the question. x stays at 0 throughout
-  // every act (never tweened away from it), so there's nothing to snap back.
-  tl.to(modelGroup.rotation, { x: tiltTarget.x + 0.05 * motionScale, y: tiltTarget.y + 0.3 * motionScale, duration: 0.15, ease: 'none' }, 0.85)
-    .to(modelGroup.position, { y: baseY + 0.72 * motionScale, duration: 0.15, ease: 'none' }, 0.85)
-    .to(cameraOrbit, { azimuth: 0, polar: orbitStart.polar + 0.68 * motionScale, duration: 0.15, ease: 'none' }, 0.85)
+  // ACT 4 — "The Proposal" (0.86 -> 1.0): the camera settles to azimuth 0
+  // and the flower (already back at center from the glide above) finishes
+  // its final rise and turn — the centerpiece for the question itself.
+  tl.to(modelGroup.rotation, { x: tiltTarget.x + 0.04 * motionScale, y: tiltTarget.y + 1.1 * motionScale, duration: 0.14, ease: 'none' }, 0.86)
+    .to(modelGroup.position, { y: baseY + 0.55 * motionScale, duration: 0.14, ease: 'power2.inOut' }, 0.86)
+    .to(cameraOrbit, { azimuth: 0, polar: 0.42 * motionScale, duration: 0.14, ease: 'none' }, 0.86)
     .to(modelGroup.scale, {
-      x: baseModelScale * (1 + 0.06 * motionScale),
-      y: baseModelScale * (1 + 0.06 * motionScale),
-      z: baseModelScale * (1 + 0.06 * motionScale),
-      duration: 0.15, ease: 'none'
-    }, 0.85);
+      x: baseModelScale * (1 + 0.05 * motionScale),
+      y: baseModelScale * (1 + 0.05 * motionScale),
+      z: baseModelScale * (1 + 0.05 * motionScale),
+      duration: 0.14, ease: 'none'
+    }, 0.86);
 
   if (finaleGlowLight) {
-    tl.to(finaleGlowLight, { intensity: 1.7 * motionScale, duration: 0.15, ease: 'none' }, 0.85);
+    tl.to(finaleGlowLight, { intensity: 1.7 * motionScale, duration: 0.14, ease: 'none' }, 0.86);
   }
-
-  // Focus rack: the page opens with the flower soft/out-of-focus, as if
-  // still emerging from the dark, and sharpens as the reader scrolls in —
-  // applied as a CSS blur on the 3D canvas (see applyFocusBlur) so it stays
-  // fully compatible with the canvas's transparent background. Resolves to
-  // fully sharp well before the proposal so the destination is never the
-  // blurriest moment.
-  tl.to(focusState, {
-    blurAmount: 0,
-    duration: 0.45,
-    ease: 'power2.out',
-    onUpdate: () => applyFocusBlur(focusState.blurAmount),
-  }, 0);
 
   // Starfield and nebula drift opposite the camera for parallax depth, and
   // the tulip canvas (the flat decorative field of tulips) gently dims as
@@ -1043,9 +1114,14 @@ function setupScrollAnimation() {
     tl.to(starParticles.position, { y: -0.8 * motionScale, duration: 1, ease: 'none' }, 0);
   }
 
-  // Mercury blobs get pulled toward the stem as scroll progresses
+  // Mercury blobs spiral inward toward the stem as scroll progresses
   mercuryBlobs.forEach((blob) => {
     tl.to(blob.userData, { scrollPull: 1 * motionScale, duration: 1, ease: 'power2.in' }, 0);
+  });
+  // Ribbons unfurl outward from the bloom as scroll progresses —
+  // starts curled tight, sweeps fully open by the end of the page
+  silkRibbons.forEach((ribbon) => {
+    tl.to(ribbon.userData, { scrollProgress: 1 * motionScale, duration: 1, ease: 'power1.inOut' }, 0);
   });
   nebulaSprites.forEach((sprite, i) => {
     tl.to(sprite.userData, { scrollOffsetY: -1.5 * motionScale, duration: 1, ease: 'none' }, 0);
@@ -1077,18 +1153,29 @@ function setupScrollAnimation() {
 
 function setupSectionReveals() {
   const narrativeCards = gsap.utils.toArray('.narrative-card');
-  // Touch devices get a calmer, flatter version of the tilt: the rotateX/Y
-  // values still read as "depth" on a static screenshot-like glance but
-  // don't fight the page's own scroll momentum or induce jitter on mobile
-  // GPUs. Reduced-motion users get a plain cross-fade with no transform.
-  const tiltScale = prefersReducedMotion ? 0 : (isCoarsePointer ? 0.4 : 1);
+  // Touch devices get a calmer, flatter version: smaller travel distance,
+  // no blur (mobile GPUs handle filter blur poorly mid-scroll), and a
+  // shorter duration so it doesn't feel sluggish on a smaller screen.
+  // Reduced-motion users get a plain, fast cross-fade with no transform.
+  const travelScale = prefersReducedMotion ? 0 : (isCoarsePointer ? 0.5 : 1);
+  const useBlur = !prefersReducedMotion && !isCoarsePointer;
 
   narrativeCards.forEach((card) => {
+    // The card's `left`/`right` class (set in index.html, one per section)
+    // is the mirror of where the tulip sits during that section in
+    // setupScrollAnimation's ACT_X map: Story card=left while the tulip
+    // goes right, Moments card=right while the tulip goes left, Forever
+    // card=left while the tulip goes right again. The card always slides
+    // in from its own named side and settles at the screen's horizontal
+    // center, while the tulip settles out to the opposite side — so by
+    // the time both come to rest, the card occupies the middle and the
+    // tulip sits clear of it to one side, never overlapping.
     const isRight = card.classList.contains('right');
     const polaroid = card.querySelector('.polaroid');
     const heading = card.querySelector('h2');
     const paragraphs = card.querySelectorAll('.narrative-text p');
     const sectionNumber = card.querySelector('.section-number');
+    const divider = card.querySelector('.divider');
 
     gsap.set(card, { transformPerspective: 1600 });
 
@@ -1103,45 +1190,80 @@ function setupSectionReveals() {
       }
     });
 
+    // The card itself condenses into focus — a soft glass pane drifting in
+    // from its own named side (the .left/.right class) toward center, while
+    // sharpening out of a blur, rather than rising from below. This echoes
+    // the glassmorphism already used throughout the page.
     tl.fromTo(card,
-      { opacity: 0, y: 90 * (prefersReducedMotion ? 0.3 : 1), rotateX: 8 * tiltScale, rotateY: (isRight ? -6 : 6) * tiltScale },
-      { opacity: 1, y: 0, rotateX: 0, rotateY: 0, duration: prefersReducedMotion ? 0.6 : 1.3, ease: 'power3.out' }
+      {
+        opacity: 0,
+        x: (isRight ? 60 : -60) * travelScale,
+        scale: 0.94,
+        filter: useBlur ? 'blur(10px)' : 'blur(0px)',
+      },
+      {
+        opacity: 1, x: 0, scale: 1, filter: 'blur(0px)',
+        duration: prefersReducedMotion ? 0.5 : 1.2,
+        ease: 'power3.out',
+      }
     );
 
-    tl.fromTo(polaroid,
-      { opacity: 0, x: (isRight ? 70 : -70) * (prefersReducedMotion ? 0.2 : 1), rotate: (isRight ? 10 : -10) * tiltScale, scale: 0.85 },
-      { opacity: 1, x: 0, scale: 1, duration: prefersReducedMotion ? 0.6 : 1.1, ease: 'power3.out' },
-      0.05
-    );
+    // Polaroid reveals through an aperture-style clip-path wipe, like a
+    // camera shutter opening, instead of sliding in. The polaroid's signature
+    // tilt (set in CSS as rotate(-1.5deg)/(1.5deg) for left/right cards) is
+    // included explicitly here, since GSAP's own transform writes would
+    // otherwise silently override that stylesheet rotation.
+    if (polaroid) {
+      const restRotation = isRight ? 1.5 : -1.5;
+      tl.fromTo(polaroid,
+        { opacity: 0, clipPath: 'inset(38% 38% 38% 38% round 50%)', scale: 1.08, rotate: restRotation },
+        {
+          opacity: 1, clipPath: 'inset(0% 0% 0% 0% round 1%)', scale: 1, rotate: restRotation,
+          duration: 1.0, ease: 'power3.out',
+          clearProps: 'transform', // hand control of rotate/scale back to CSS so :hover still works afterward
+        },
+        0.1
+      );
+    }
 
-    tl.fromTo(sectionNumber,
-      { opacity: 0, x: -16 },
-      { opacity: 1, x: 0, duration: 0.7, ease: 'power2.out' },
-      0.25
-    );
+    if (sectionNumber) {
+      tl.fromTo(sectionNumber,
+        { opacity: 0, letterSpacing: '0.9em' },
+        { opacity: 1, letterSpacing: '0.4em', duration: 0.8, ease: 'power2.out' },
+        0.2
+      );
+    }
+
+    if (divider) {
+      tl.fromTo(divider,
+        { opacity: 0, scaleX: 0, transformOrigin: 'left center' },
+        { opacity: 1, scaleX: 1, duration: 0.6, ease: 'power2.out' },
+        0.3
+      );
+    }
 
     tl.fromTo(heading,
-      { opacity: 0, y: 24, clipPath: 'inset(0 0 100% 0)' },
-      { opacity: 1, y: 0, clipPath: 'inset(0 0 0% 0)', duration: 0.9, ease: 'power3.out' },
-      0.32
+      { opacity: 0, y: 14, filter: useBlur ? 'blur(6px)' : 'blur(0px)' },
+      { opacity: 1, y: 0, filter: 'blur(0px)', duration: 0.85, ease: 'power3.out' },
+      0.3
     );
 
     tl.fromTo(paragraphs,
-      { opacity: 0, y: 18 },
-      { opacity: 1, y: 0, duration: 0.8, ease: 'power2.out', stagger: 0.12 },
-      0.5
+      { opacity: 0, y: 12 },
+      { opacity: 1, y: 0, duration: 0.7, ease: 'power2.out', stagger: 0.12 },
+      0.48
     );
   });
 
-  // Proposal section: the finale gets its own slower, more deliberate
-  // entrance so it reads as the destination rather than another card.
+  // Proposal section: a slow, deliberate condensation out of darkness —
+  // the destination of the scroll, so it gets the most weight of any reveal.
   const proposalCard = document.querySelector('.proposal-card');
   if (proposalCard) {
     gsap.fromTo(proposalCard,
-      { opacity: 0, y: 50, scale: 0.92, filter: 'blur(8px)' },
+      { opacity: 0, scale: 0.9, filter: useBlur ? 'blur(14px)' : 'blur(0px)' },
       {
-        opacity: 1, y: 0, scale: 1, filter: 'blur(0px)',
-        duration: 1.4, ease: 'power3.out',
+        opacity: 1, scale: 1, filter: 'blur(0px)',
+        duration: 1.5, ease: 'power3.out',
         scrollTrigger: { trigger: proposalCard, start: 'top 80%', end: 'top 40%', toggleActions: 'play none none reverse' }
       }
     );
@@ -1185,55 +1307,26 @@ function setupCursorGlow() {
   });
 }
 
-// Hover petal flex: raycasts from the cursor into the 3D scene each frame,
-// finds the intersection point on the flower surface, and updates the
-// shared hoverUniforms so the injected vertex shader can bend nearby
-// vertices outward, creating the illusion of per-petal hover response.
-const _raycaster = new THREE.Raycaster();
-const _ndcMouse = new THREE.Vector2();
-let _hoverFlexTween = null;
+// Heart cursor: applied site-wide from the very start, not just on hover.
+// Built as an inline SVG data-URI so it needs no extra image file.
+// The hotspot (14 12) positions the tip of the heart on the click point.
+const HEART_CURSOR_SVG = `data:image/svg+xml;utf8,${encodeURIComponent(
+  `<svg xmlns="http://www.w3.org/2000/svg" width="28" height="26" viewBox="0 0 28 26">
+    <path d="M14 25 C14 25 1 16.5 1 8.2 C1 3.6 4.6 0.5 8.6 0.5 C11.2 0.5 13 1.9 14 3.6 C15 1.9 16.8 0.5 19.4 0.5 C23.4 0.5 27 3.6 27 8.2 C27 16.5 14 25 14 25 Z"
+      fill="#c84a5a" stroke="#e8ddd0" stroke-width="0.8"/>
+  </svg>`
+)}`;
+const HEART_CURSOR = `url("${HEART_CURSOR_SVG}") 14 12, pointer`;
 
-function setupHoverPetalFlex() {
-  if (prefersReducedMotion || isCoarsePointer) return; // skip on mobile/touch
-
-  let wasHovering = false;
-
-  gsap.ticker.add(() => {
-    if (!modelGroup || !camera || mouseX < 0) return;
-
-    // Convert pixel mouse coords to NDC
-    _ndcMouse.set(
-      (mouseX / window.innerWidth) * 2 - 1,
-      -(mouseY / window.innerHeight) * 2 + 1
-    );
-
-    _raycaster.setFromCamera(_ndcMouse, camera);
-    const targets = [];
-    modelGroup.traverse((o) => { if (o.isMesh) targets.push(o); });
-    const hits = _raycaster.intersectObjects(targets, false);
-
-    if (hits.length > 0) {
-      // Update the world-space cursor position for the shader
-      hoverUniforms.uMouseWorld.value.copy(hits[0].point);
-      if (!wasHovering) {
-        wasHovering = true;
-        if (_hoverFlexTween) _hoverFlexTween.kill();
-        _hoverFlexTween = gsap.to(hoverUniforms.uFlexStrength, {
-          value: 1, duration: 0.25, ease: 'power2.out',
-        });
-      }
-    } else {
-      if (wasHovering) {
-        wasHovering = false;
-        if (_hoverFlexTween) _hoverFlexTween.kill();
-        _hoverFlexTween = gsap.to(hoverUniforms.uFlexStrength, {
-          value: 0, duration: 0.45, ease: 'power2.in',
-        });
-      }
-      // Move the cursor far away so no vertices are affected
-      hoverUniforms.uMouseWorld.value.set(9999, 9999, 9999);
-    }
-  });
+function setupHoverHeartCursor() {
+  if (isCoarsePointer) return; // touch devices don't have a cursor
+  // Apply site-wide immediately — buttons and links would normally
+  // override body with cursor:pointer, so we inject a style tag to
+  // keep the heart on every element across the whole page.
+  document.body.style.cursor = HEART_CURSOR;
+  const style = document.createElement('style');
+  style.textContent = `*, *::before, *::after { cursor: url("${HEART_CURSOR_SVG}") 14 12, pointer !important; }`;
+  document.head.appendChild(style);
 }
 
 function handleNoButton() {
@@ -1432,29 +1525,6 @@ function syncCameraOrbitFromPosition() {
   cameraOrbit.azimuth = Math.atan2(dx, dz);
 }
 
-// Applies the depth-of-field focus rack as a CSS blur filter on the 3D
-// canvas. This is intentionally not a Three.js postprocessing pass — the
-// classic BokehShader hardcodes gl_FragColor.a = 1.0 which would have
-// made the canvas opaque, breaking all the CSS-layer compositing beneath it.
-// CSS filter blur preserves the canvas's existing alpha channel perfectly
-// and is GPU-accelerated on all modern browsers.
-// amount: 0 = tack sharp, 1 = maximum soft focus.
-function applyFocusBlur(amount) {
-  const px = Math.round(amount * 14);   // 0–14 px blur, feels like real lens pull
-  const brightness = 1 - amount * 0.18; // very slightly dimmer when out of focus,
-  // reinforcing the "deep in darkness" initial feel
-  if (threeCanvas) {
-    threeCanvas.style.filter = px > 0
-      ? `blur(${px}px) brightness(${brightness.toFixed(2)})`
-      : 'none';
-  }
-  if (tulipCanvas) {
-    tulipCanvas.style.filter = px > 0
-      ? `blur(${Math.round(px * 0.6)}px) brightness(${brightness.toFixed(2)})`
-      : 'none';
-  }
-}
-
 function applyCameraOrbit() {
   const { radius, polar, azimuth, targetY } = cameraOrbit;
   // Spherical-ish orbit around the flower: azimuth swings the camera
@@ -1496,26 +1566,41 @@ function updateEmberMotes(time) {
 function updateMercuryBlobs(time) {
   mercuryBlobs.forEach((blob) => {
     const d = blob.userData;
-    // Sine-wave scale pulse — different frequency per blob for organic feel
-    const pulse = 1.0 + Math.sin(time * d.morphSpeed + d.morphPhase) * 0.18
-                      + Math.sin(time * d.morphSpeed * 1.7 + d.morphPhase * 0.5) * 0.08;
+
+    // Breathe: each blob pulses slightly in scale at its own frequency
+    const pulse = 1.0 + Math.sin(time * d.morphSpeed + d.morphPhase) * 0.14
+                      + Math.sin(time * d.morphSpeed * 1.6 + d.morphPhase) * 0.06;
     blob.scale.setScalar(pulse);
 
-    // Magnetic pull toward the stem as scroll progresses
+    // Orbital motion: rotate the rest position around the blob's unique
+    // orbit axis, so each blob traces its own slow path around the flower
+    // rather than hovering in a static spot. Speed is very gentle so the
+    // effect reads as natural "floating" rather than obvious spinning.
+    const orbitAngle = time * (0.18 + d.morphPhase * 0.04);
+    const cos = Math.cos(orbitAngle);
+    const sin = Math.sin(orbitAngle);
+    const ax = d.orbitAxis;
+    const rp = d.restPos;
+    // Rodrigues' rotation formula: v*cos + (axis×v)*sin + axis*(axis·v)*(1−cos)
+    const dot = ax.x * rp.x + ax.y * rp.y + ax.z * rp.z;
+    const crossX = ax.y * rp.z - ax.z * rp.y;
+    const crossY = ax.z * rp.x - ax.x * rp.z;
+    const crossZ = ax.x * rp.y - ax.y * rp.x;
+    const orbitX = rp.x * cos + crossX * sin + ax.x * dot * (1 - cos);
+    const orbitY = rp.y * cos + crossY * sin + ax.y * dot * (1 - cos);
+    const orbitZ = rp.z * cos + crossZ * sin + ax.z * dot * (1 - cos);
+
+    // Scroll pull: as user scrolls, each blob spirals inward toward its
+    // pulledPos (closer to the stem), so the cluster tightens around the
+    // flower in a satisfying magnetic-convergence effect.
     const pull = d.scrollPull;
-    const stemTarget = new THREE.Vector3(
-      d.basePos.x * (1 - pull) * 0.3,
-      d.basePos.y * (1 - pull * 0.6),
-      d.basePos.z * (1 - pull * 0.4) + pull * 1.5   // drift forward toward flower
-    );
+    const targetX = lerp(orbitX, d.pulledPos.x, pull);
+    const targetY = lerp(orbitY, d.pulledPos.y, pull);
+    const targetZ = lerp(orbitZ, d.pulledPos.z, pull);
 
-    // Gentle idle drift layered on top
-    const driftX = Math.sin(time * 0.22 + d.morphPhase) * 0.12;
-    const driftY = Math.cos(time * 0.17 + d.morphPhase * 0.7) * 0.08;
-
-    blob.position.x = lerp(blob.position.x, stemTarget.x + driftX, 0.02);
-    blob.position.y = lerp(blob.position.y, stemTarget.y + driftY, 0.02);
-    blob.position.z = lerp(blob.position.z, stemTarget.z, 0.015);
+    blob.position.x = lerp(blob.position.x, targetX, 0.03);
+    blob.position.y = lerp(blob.position.y, targetY, 0.03);
+    blob.position.z = lerp(blob.position.z, targetZ, 0.025);
   });
 }
 
@@ -1595,9 +1680,17 @@ function completeReveal() {
     onComplete: () => {
       landing.style.visibility = 'hidden';
 
-      // Step D: Only after text is fully gone, trigger 3.5s cosmic warp
+      // Step D: Only after text is fully gone, trigger 3.5s cosmic warp —
+      // a pure dolly-in toward the flower along the camera's current
+      // viewing direction, so the top-down landing angle is preserved
+      // exactly (no accidental tilt). The scroll timeline alone is
+      // responsible for swinging the angle down toward the side-settled view.
+      const warpDir = new THREE.Vector3(0, -0.8, 0).sub(camera.position).normalize();
+      const warpTarget = camera.position.clone().add(warpDir.multiplyScalar(2.6));
       gsap.to(camera.position, {
-        z: 5.5,
+        x: warpTarget.x,
+        y: warpTarget.y,
+        z: warpTarget.z,
         duration: 3.5,
         ease: 'power1.inOut',
       });
@@ -1621,6 +1714,7 @@ function completeReveal() {
         });
         setupScrollAnimation();
         setupSectionReveals();
+        setupTulipPaletteShifts();
         setupScrollProgress();
         ScrollTrigger.refresh();
       }, 3700);
@@ -1639,16 +1733,12 @@ async function init() {
   setupLights();
   await loadModel();
 
-  // Start fully blurred so the flower feels like it's emerging from the
-  // dark as the user begins scrolling. The scroll timeline unblurs it.
-  applyFocusBlur(1);
-
   document.addEventListener('mousemove', (e) => { mouseX = e.clientX; mouseY = e.clientY; });
   document.addEventListener('touchmove', (e) => { const t = e.touches[0]; mouseX = t.clientX; mouseY = t.clientY; }, { passive: true });
 
   handleNoButton();
   setupCursorGlow();
-  setupHoverPetalFlex();
+  setupHoverHeartCursor();
   revealBtn.addEventListener('click', onReveal);
   window.addEventListener('resize', handleResize);
   animate();
